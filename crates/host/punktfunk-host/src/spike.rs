@@ -191,6 +191,8 @@ pub fn run(opts: Options) -> Result<()> {
     plat::check_virtual_source(&opts, &resolved)?;
     let bit_depth: u8 = if hdr { 10 } else { 8 };
 
+    // The display owns the exclusive layout undo. Keep it until capture ends.
+    let mut vd;
     let mut capturer: Box<dyn Capturer> = match opts.source {
         Source::Synthetic => {
             tracing::info!(
@@ -222,7 +224,7 @@ pub fn run(opts: Options) -> Result<()> {
                 ?compositor,
                 "spike source: platform virtual display"
             );
-            let mut vd = crate::vdisplay::open_for(compositor, None, None)
+            vd = crate::vdisplay::open_for(compositor, None, None)
                 .context("open virtual display")?;
             vd.set_hdr(hdr);
             let vout = vd

@@ -50,3 +50,15 @@ Pass the two executable paths printed by Cargo to
 `packaging/tessel/test-headless.sh`, display library first and host second.
 The script starts the installed compositor with a private home, runtime
 directory and D-Bus session. It does not send keyboard shortcuts.
+
+## Exclusive mode with tessel-displays
+
+The desktop layout daemon restores outputs after a direct Wayland disable.
+For **Only**, the host asks the daemon to disable each affected connector
+while its stream output is plugged in. The rule lives in memory. The host
+deletes its own rule during restoration and never requests a configuration
+file write. Without the daemon it uses wlr-output-management directly.
+
+Run `packaging/tessel/test-layout.sh` to check the rule against a private
+compositor and display daemon. It requires rustc, tessel-wc, tessel-displays,
+dbus-run-session, wlr-randr and Python 3.

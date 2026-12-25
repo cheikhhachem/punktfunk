@@ -816,7 +816,13 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         listed,
         ours,
         &keep,
-        disable_head,
+        |name| {
+            if tessel::active() {
+                tessel::disable(name, Some(ours))
+            } else {
+                disable_head(name)
+            }
+        },
         focus_output,
         |plan| {
             pending.push(if tessel::active() {
@@ -842,7 +848,7 @@ fn sway_instance() -> String {
 /// inactive — the state teardown must undo.
 fn disable_head(name: &str) -> Result<()> {
     if tessel::active() {
-        return tessel::disable(name);
+        return tessel::disable(name, None);
     }
     swaymsg(&disable_argv(name)).with_context(|| format!("swaymsg output {name} disable"))?;
     if wait_head_enabled_is(name, false, DISABLE_BUDGET) {

@@ -1,6 +1,9 @@
 //! Tessel manages existing heads through wlr-output-management. Creation, focus and
 //! removal are compositor actions. A local action runner maps only reserved slots to them.
 
+#[path = "tessel_layout.rs"]
+mod layout;
+
 use crate::monitors::PhysicalMonitor;
 use crate::output_mgmt::{self, Set};
 use crate::topology_journal::{self as journal, Head, Undo};
@@ -136,15 +139,22 @@ pub(super) fn focus(name: &str) {
     }
 }
 
-pub(super) fn disable(name: &str) -> Result<()> {
+fn layout_change(name: &str, stream: Option<&str>) -> Result<bool> {
+    let dir = crate::session::runtime_dir();
+    Ok(layout::change(std::path::Path::new(&dir), name, stream)?)
+}
+
+pub(super) fn disable(name: &str, ours: Option<&str>) -> Result<()> {
     let heads = monitors()?;
-    ensure!(
-        heads
-            .iter()
-            .any(|h| h.enabled && h.managed && h.connector != name),
-        "no active Tessel stream output"
-    );
-    output_mgmt::configure(name, Set::Off, None)?;
+    let stream = heads
+        .iter()
+        .find(|h| {
+            h.enabled && h.managed && h.connector != name && ours.is_none_or(|n| n == h.connector)
+        })
+        .context("no active Tessel stream output")?;
+    if !layout_change(name, Some(&stream.connector))? {
+        output_mgmt::configure(name, Set::Off, None)?;
+    }
     ensure!(
         !monitors()?.iter().any(|h| h.connector == name && h.enabled),
         "Tessel kept {name} enabled"
@@ -174,6 +184,11 @@ pub(super) fn save(heads: &[PhysicalMonitor], plan: &[String]) -> u64 {
 pub(super) fn restore(heads: &[Head]) -> Result<()> {
     let mut failed = Vec::new();
     for h in heads {
+        // Clear even after unplug: the condition is now dormant but the next
+        // Second session may reuse this slot.
+        if let Err(e) = layout_change(&h.name, None) {
+            failed.push(format!("{}: {e:#}", h.name));
+        }
         let current = output_mgmt::heads()?;
         if !current.iter().any(|m| m.name == h.name && !m.enabled) {
             continue;
