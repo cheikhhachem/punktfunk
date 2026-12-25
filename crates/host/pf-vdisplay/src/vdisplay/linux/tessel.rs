@@ -152,15 +152,21 @@ pub(super) fn disable(name: &str) -> Result<()> {
     Ok(())
 }
 
+// Some virtual heads report a zero refresh and lose their mode list when disabled.
+fn saved_head(h: &PhysicalMonitor) -> Head {
+    let hz = (f64::from(h.refresh_mhz) / 1000.0).round() as u32;
+    Head {
+        name: h.connector.clone(),
+        mode: Some(format!("{}x{}@{hz}", h.width, h.height)),
+        at: Some((h.x, h.y)),
+    }
+}
+
 pub(super) fn save(heads: &[PhysicalMonitor], plan: &[String]) -> u64 {
     let heads = heads
         .iter()
         .filter(|h| plan.contains(&h.connector))
-        .map(|h| Head {
-            name: h.connector.clone(),
-            mode: Some(h.mode_label()),
-            at: Some((h.x, h.y)),
-        })
+        .map(saved_head)
         .collect();
     journal::push("wlroots", Undo::EnableHeads { heads })
 }
@@ -223,11 +229,7 @@ fn tessel_headless_restore() -> Result<()> {
         "expected two headless outputs"
     );
     let h = &before[0];
-    let saved = Head {
-        name: h.connector.clone(),
-        mode: Some(h.mode_label()),
-        at: Some((h.x, h.y)),
-    };
+    let saved = saved_head(h);
     let second = &before[1].connector;
     output_mgmt::configure(second, Set::Custom(2712, 1220, 120000), None)?;
     output_mgmt::configure(second, Set::Scale(2.0), None)?;

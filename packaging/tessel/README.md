@@ -44,3 +44,9 @@ combinations. These outputs share the local login and its input devices.
 
 The ignored tests `tessel_headless_restore` and `tessel_mobile_roles` require
 an isolated two-head headless Tessel compositor and an empty host policy.
+
+Build the tests with `cargo test --release --locked -p pf-vdisplay -p punktfunk-host --features punktfunk-host/nvenc,punktfunk-host/vulkan-encode --no-run`.
+Pass the two executable paths printed by Cargo to
+`packaging/tessel/test-headless.sh`, display library first and host second.
+The script starts the installed compositor with a private home, runtime
+directory and D-Bus session. It does not send keyboard shortcuts.
