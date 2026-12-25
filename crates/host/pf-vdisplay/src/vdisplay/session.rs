@@ -313,6 +313,7 @@ pub fn detect_active_session() -> ActiveSession {
     let mut winning_pid: Option<u32> = None;
     // scroll shares sway's backend but not its desktop name, which portal routing reads.
     let mut winning_scroll = false;
+    let mut winning_tessel = false;
     let mut umbriels = Vec::new();
     for (pid, pid_path) in crate::proc::own_pids() {
         let Some(comm) = crate::proc::match_name(&pid_path) else {
@@ -325,7 +326,7 @@ pub fn detect_active_session() -> ActiveSession {
             // Own backend (hyprctl + xdph), not the sway/river wlroots family.
             "Hyprland" | "hyprland" => (ActiveKind::DesktopHyprland, 4),
             // scroll is a sway fork: same IPC, `scrollmsg`, `scroll-ipc.*` socket.
-            "sway" | "river" | "scroll" => (ActiveKind::DesktopWlroots, 4),
+            "sway" | "river" | "scroll" | "tessel-wc" => (ActiveKind::DesktopWlroots, 4),
             // biri is the niri fork with virtual outputs; `biri-altinstall` keeps its own name.
             "niri" | "biri" => (ActiveKind::DesktopNiri, 4),
             "umbriel" => {
@@ -342,6 +343,7 @@ pub fn detect_active_session() -> ActiveSession {
             kind = k;
             winning_pid = Some(pid);
             winning_scroll = comm == "scroll";
+            winning_tessel = comm == "tessel-wc";
         }
     }
 
@@ -357,6 +359,7 @@ pub fn detect_active_session() -> ActiveSession {
     let xdg_current_desktop = match kind {
         ActiveKind::DesktopKde => Some("KDE".to_string()),
         ActiveKind::DesktopGnome => Some("GNOME".to_string()),
+        ActiveKind::DesktopWlroots if winning_tessel => Some("Tessel:wlroots".to_string()),
         ActiveKind::DesktopWlroots if winning_scroll => Some("scroll".to_string()),
         ActiveKind::DesktopWlroots => Some("sway".to_string()),
         // Real desktop name so portal routing (`[Hyprland]`) and xdph's own checks fire.
@@ -372,7 +375,9 @@ pub fn detect_active_session() -> ActiveSession {
         _ => None,
     };
     let sway_socket = match kind {
-        ActiveKind::DesktopWlroots => find_sway_socket(&env, &xdg_runtime_dir, uid, winning_pid),
+        ActiveKind::DesktopWlroots if !winning_tessel => {
+            find_sway_socket(&env, &xdg_runtime_dir, uid, winning_pid)
+        }
         _ => None,
     };
     let niri_socket = match kind {

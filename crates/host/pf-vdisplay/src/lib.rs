@@ -191,6 +191,18 @@ impl Compositor {
         )
     }
 
+    /// On Tessel the Main choice copies an existing panel.
+    pub fn mirrors_main(self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self == Self::Wlroots && wlroots::tessel_active()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     /// Puts a launch on a workspace of its own (`claim_workspace`).
     pub fn places_launch_workspace(self) -> bool {
         matches!(
@@ -213,7 +225,7 @@ impl Compositor {
     pub fn label(self) -> &'static str {
         match self {
             Compositor::Kwin => "KWin / KDE Plasma",
-            Compositor::Wlroots => "wlroots (Sway / River)",
+            Compositor::Wlroots => "wlroots (Sway / River / Tessel)",
             Compositor::Mutter => "Mutter / GNOME",
             Compositor::Gamescope => "gamescope",
             Compositor::Hyprland => "Hyprland",
@@ -353,7 +365,7 @@ fn compositor_from_pin(v: &str) -> Option<Compositor> {
         "niri" | "biri" => Compositor::Niri,
         "umbriel" => Compositor::Umbriel,
         "mango" | "mangowm" | "mangowc" => Compositor::Mango,
-        "wlroots" | "sway" | "wlr" | "river" => Compositor::Wlroots,
+        "wlroots" | "sway" | "wlr" | "river" | "tessel" => Compositor::Wlroots,
         "mutter" | "gnome" => Compositor::Mutter,
         "gamescope" => Compositor::Gamescope,
         _ => return None,
@@ -473,7 +485,10 @@ fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
         Ok(Compositor::Mutter)
     } else if desktop.contains("HYPRLAND") {
         Ok(Compositor::Hyprland)
-    } else if desktop.contains("SWAY") || desktop.contains("SCROLL") || desktop.contains("WLROOTS")
+    } else if desktop == "TESSEL"
+        || desktop.contains("SWAY")
+        || desktop.contains("SCROLL")
+        || desktop.contains("WLROOTS")
     {
         Ok(Compositor::Wlroots)
     } else {
@@ -855,7 +870,7 @@ pub(crate) mod panel_scale;
 pub fn resolve_topology(t: policy::Topology) -> policy::Topology {
     match t {
         policy::Topology::Auto => {
-            if pf_host_config::config().compositor.is_some() {
+            if pf_host_config::config().compositor.is_some() || Compositor::Wlroots.mirrors_main() {
                 policy::Topology::Extend
             } else {
                 policy::Topology::Exclusive
@@ -1264,6 +1279,7 @@ mod tests {
             compositor_from_xdg("HYPRLAND").unwrap(),
             Compositor::Hyprland
         );
+        assert_eq!(compositor_from_xdg("TESSEL").unwrap(), Compositor::Wlroots);
         assert_eq!(compositor_from_xdg("SWAY").unwrap(), Compositor::Wlroots);
         assert_eq!(compositor_from_xdg("SCROLL").unwrap(), Compositor::Wlroots);
         assert_eq!(compositor_from_xdg("NIRI").unwrap(), Compositor::Niri);

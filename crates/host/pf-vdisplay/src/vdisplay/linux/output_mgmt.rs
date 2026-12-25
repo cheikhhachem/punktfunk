@@ -76,6 +76,7 @@ pub(crate) enum Set {
     Custom(u32, u32, u32),
     /// Enabled as it is: no mode is sent, so the head keeps its own.
     Keep,
+    Scale(f64),
     Off,
 }
 
@@ -212,6 +213,11 @@ fn configure_once(name: &str, set: Set, at: Option<(i32, i32)>) -> Result<(confi
         Set::Off => {
             cfg.disable_head(&head.proxy);
             "off".to_string()
+        }
+        Set::Scale(scale) => {
+            anyhow::ensure!(scale.is_finite() && scale > 0.0, "invalid output scale");
+            cfg.enable_head(&head.proxy, &qh, ()).set_scale(scale);
+            format!("scale {scale}")
         }
         Set::Keep => {
             place(&cfg.enable_head(&head.proxy, &qh, ()));

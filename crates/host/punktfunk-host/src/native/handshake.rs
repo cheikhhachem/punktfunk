@@ -899,6 +899,7 @@ async fn session_screen(
     };
     let role = settled.role;
     tracing::info!(
+        screen = ?settled.echo,
         wish = wish.as_ref().map_or_else(|| "none".into(), ToString::to_string),
         role = ?role.and_then(|r| r.role),
         reason = ?role.map(|r| r.reason),
@@ -920,9 +921,32 @@ fn settle_screen(
 ) -> SessionScreen {
     let fp = crate::vdisplay::policy::fp_hex(client);
     let (row, pinned) = crate::vdisplay::screen_target(fp.as_deref(), may_choose);
-    let primary = compositor.is_some_and(crate::vdisplay::Compositor::has_primary);
+    let mirror_main = compositor.is_some_and(crate::vdisplay::Compositor::mirrors_main);
+    let primary = mirror_main || compositor.is_some_and(crate::vdisplay::Compositor::has_primary);
     let asked = asked(wish.as_ref(), may_choose, desk, pinned, primary);
-    let wanted = asked.as_ref().map_or(row, |(screen, _)| screen.clone());
+    let mut wanted = asked.as_ref().map_or(row, |(screen, _)| screen.clone());
+    let requested_topology = asked
+        .as_ref()
+        .and_then(|(_, t)| *t)
+        .or_else(|| crate::vdisplay::wanted_topology(fp.as_deref(), may_choose));
+    let main = mirror_main
+        && desk
+        && !pinned
+        && !joined
+        && wanted == DisplayTarget::Own
+        && requested_topology == Some(Topology::Primary);
+    if main {
+        // Tessel has no primary flag. Prefer the physical head at the origin.
+        if let Ok(heads) = crate::vdisplay::heads(compositor) {
+            if let Some(m) = heads
+                .iter()
+                .filter(|m| m.enabled && !m.managed)
+                .min_by_key(|m| (!m.primary, m.x != 0 || m.y != 0, m.x, m.y))
+            {
+                wanted = DisplayTarget::Monitor(m.connector.clone());
+            }
+        }
+    }
     if joined {
         return SessionScreen {
             wanted: Some(wanted),
@@ -936,11 +960,14 @@ fn settle_screen(
         _ => ScreenEcho::Own,
     };
     // A wished monitor that fell back.
-    let unavailable = asked.is_some() && pick.reason.is_some();
-    let (mut topology, mut held, mut got) = (None, false, None);
+    let unavailable = (asked.is_some() && pick.reason.is_some()) || (main && !mirrored);
+    let (mut topology, mut held, mut got) = (None, false, (main && mirrored).then_some(Role::Main));
     if let (ScreenEcho::Own, Some(c)) = (&echo, compositor) {
-        let want = asked.and_then(|(_, t)| t);
-        let want = want.or_else(|| crate::vdisplay::wanted_topology(fp.as_deref(), may_choose));
+        let want = if main {
+            Some(Topology::Extend)
+        } else {
+            requested_topology
+        };
         (topology, held) = crate::vdisplay::session_topology(client, want, c);
         let applied = topology.unwrap_or_else(|| crate::vdisplay::effective_topology(client));
         // Monitors this session wants on stay off under an earlier `only` screen.
@@ -3693,4 +3720,37 @@ pub(crate) mod tests {
         );
         assert_eq!(role_echo(false, true, false, second, false, false), None);
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires a private two-head tessel-wc test session"]
+fn tessel_mobile_roles() {
+    assert_eq!(std::env::var("WLR_BACKENDS").as_deref(), Ok("headless"));
+    let choose = |wish, grant| {
+        settle_screen(
+            None,
+            grant,
+            Some(wish),
+            false,
+            Some(crate::vdisplay::Compositor::Wlroots),
+            true,
+        )
+    };
+    let main = choose(ScreenWish::Main, true);
+    assert!(matches!(main.wanted, Some(DisplayTarget::Monitor(_))));
+    assert!(matches!(main.echo, Some(ScreenEcho::Monitor(_))));
+    assert_eq!(main.role.unwrap().role, Some(Role::Main));
+    assert_eq!(
+        choose(ScreenWish::Only, true).topology,
+        Some(Topology::Exclusive)
+    );
+    assert_eq!(
+        choose(ScreenWish::Second, true).topology,
+        Some(Topology::Extend)
+    );
+    assert_eq!(
+        choose(ScreenWish::Main, false).wanted,
+        Some(DisplayTarget::Own)
+    );
 }

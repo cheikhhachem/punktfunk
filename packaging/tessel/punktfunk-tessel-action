@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+"""Run the reserved Tessel output actions configured by the desktop owner."""
+
+import sys
+import time
+
+from evdev import UInput, ecodes as e
+
+
+class ShortcutKeyboard(UInput):
+    def _find_device(self, fd):
+        # Only write events. Opening the input node for reading needs extra access.
+        return None
+
+
+def main(args):
+    if len(args) != 2 or args[0] not in ("1", "2", "3", "4") or args[1] not in (
+        "add", "remove", "focus"
+    ):
+        sys.exit("usage: punktfunk-tessel-action SLOT add|remove|focus")
+    slot, action = int(args[0]), args[1]
+    keys = [e.KEY_LEFTMETA] if slot > 2 else []
+    if action in ("add", "focus"):
+        keys.append(e.KEY_LEFTCTRL)
+    if action in ("remove", "focus"):
+        keys.append(e.KEY_LEFTALT)
+    keys.append(e.KEY_F19 if slot % 2 else e.KEY_F14)
+    with ShortcutKeyboard(name="Punktfunk Tessel output shortcuts") as ui:
+        time.sleep(0.28)
+        for value, sequence in [(1, keys), (0, reversed(keys))]:
+            for key in sequence:
+                ui.write(e.EV_KEY, key, value)
+                ui.syn()
+                time.sleep(0.012)
+        time.sleep(0.08)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

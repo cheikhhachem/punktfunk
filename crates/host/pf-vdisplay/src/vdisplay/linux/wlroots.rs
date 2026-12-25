@@ -21,8 +21,15 @@
 //! portal env via `scripts/headless/prepare-session.sh`, ScreenCast routed to xdpw
 //! (`scripts/headless/portals.conf`).
 
+#[path = "tessel.rs"]
+mod tessel;
+
+pub(crate) fn tessel_active() -> bool {
+    tessel::active()
+}
 use super::{DisplayOwnership, Mode, VirtualDisplay, VirtualOutput};
 use crate::monitors::DISABLE_BUDGET;
+use crate::output_mgmt::{self, Set};
 use crate::topology_journal::{self as journal, Head, Undo};
 use anyhow::{anyhow, bail, Context, Result};
 use std::process::Command;
@@ -100,8 +107,14 @@ pub struct WlrootsDisplay {
     display_mm: Option<(u16, u16)>,
 }
 
-/// Put `name` at `scale`, the one that fits the client's glass, when sway brought it up at
-/// scale 1. Any other scale is an `output` rule in the sway config and stays.
+/// Tessel accepts fractional scales over output management.
+fn set_scale(name: &str, scale: f64) -> Result<()> {
+    if tessel::active() {
+        return output_mgmt::configure(name, Set::Scale(scale), None);
+    }
+    swaymsg(&["output", name, "scale", &scale.to_string()]).map(|_| ())
+}
+
 fn fit_scale(name: &str, scale: f64) {
     let heads = list_monitors().unwrap_or_default();
     let unscaled = |m: &crate::monitors::PhysicalMonitor| {
@@ -110,7 +123,7 @@ fn fit_scale(name: &str, scale: f64) {
     if !heads.iter().any(unscaled) {
         return;
     }
-    match swaymsg(&["output", name, "scale", &scale.to_string()]) {
+    match set_scale(name, scale) {
         Ok(_) => tracing::info!(output = %name, scale, "sway: output scaled to fit the client"),
         Err(e) => tracing::warn!(
             output = %name, scale, error = %format!("{e:#}"),
@@ -224,7 +237,7 @@ impl WlrootsDisplay {
 /// Under [`crate::with_env_lock`], so an env writer cannot race the read. The mutex
 /// is not reentrant; no caller holds it.
 pub fn is_available() -> bool {
-    crate::with_env_lock(|| std::env::var_os("SWAYSOCK")).is_some()
+    tessel::active() || crate::with_env_lock(|| std::env::var_os("SWAYSOCK")).is_some()
 }
 
 impl VirtualDisplay for WlrootsDisplay {
@@ -233,6 +246,9 @@ impl VirtualDisplay for WlrootsDisplay {
     }
 
     fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        if tessel::active() {
+            return output_mgmt::place(moves);
+        }
         for (name, x, y) in moves {
             swaymsg(&["output", name, "position", &x.to_string(), &y.to_string()])
                 .with_context(|| format!("move output {name} to {x},{y}"))?;
@@ -318,8 +334,7 @@ impl VirtualDisplay for WlrootsDisplay {
 
     fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
         for (name, scale) in scales {
-            swaymsg(&["output", name, "scale", &scale.to_string()])
-                .with_context(|| format!("scale output {name}"))?;
+            set_scale(name, *scale).with_context(|| format!("scale output {name}"))?;
         }
         Ok(())
     }
@@ -338,7 +353,7 @@ impl VirtualDisplay for WlrootsDisplay {
                 if !output_names()?.contains(name) {
                     return Ok(());
                 }
-                swaymsg(&["output", name, "unplug"])
+                unplug(name)
                     .map(|_| ())
                     .with_context(|| format!("swaymsg output {name} unplug"))
             }
@@ -371,7 +386,9 @@ impl VirtualDisplay for WlrootsDisplay {
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
-        watch_reloads();
+        if !tessel::active() {
+            watch_reloads();
+        }
         // Sway names the output itself, so the slot never reaches the compositor.
         self.last_slot = crate::identity::resolve_slot(
             self.client_fp,
@@ -381,7 +398,11 @@ impl VirtualDisplay for WlrootsDisplay {
         // Snapshot → create → identify under CREATE_LOCK. Sway names the output
         // (`HEADLESS-N`); two concurrent creates would each adopt the other's head
         // (silent mis-capture). The lock also serializes unplug on the failure paths.
-        let output = {
+        let output = if tessel::active() {
+            let _create = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let (name, seq) = tessel::create()?;
+            OutputGuard { name, seq }
+        } else {
             let _create = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let before = output_names().context(
                 "swaymsg get_outputs (is the host inside the sway session env — SWAYSOCK?)",
@@ -418,16 +439,24 @@ impl VirtualDisplay for WlrootsDisplay {
 
         // Client mode is also the refresh clock; without it the output produces no frames.
         // sway reads the rate as a decimal, so a 59.94 Hz session gets a 59.94 Hz clock.
-        let m = format!(
-            "{}x{}@{}Hz",
-            mode.width,
-            mode.height,
-            punktfunk_core::config::hz_decimal(mode.millihz().max(1000))
-        );
-        swaymsg(&["output", &name, "mode", "--custom", &m])
-            .with_context(|| format!("swaymsg output {name} mode --custom {m}"))?;
-        swaymsg(&["output", &name, "enable"])
-            .with_context(|| format!("swaymsg output {name} enable"))?;
+        if tessel::active() {
+            output_mgmt::configure(
+                &name,
+                Set::Custom(mode.width, mode.height, mode.millihz().max(1000)),
+                None,
+            )?;
+        } else {
+            let m = format!(
+                "{}x{}@{}Hz",
+                mode.width,
+                mode.height,
+                punktfunk_core::config::hz_decimal(mode.millihz().max(1000))
+            );
+            swaymsg(&["output", &name, "mode", "--custom", &m])
+                .with_context(|| format!("swaymsg output {name} mode --custom {m}"))?;
+            swaymsg(&["output", &name, "enable"])
+                .with_context(|| format!("swaymsg output {name} enable"))?;
+        }
         if let Some(scale) =
             crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm)
         {
@@ -510,6 +539,9 @@ fn unplug_strays(before: &[String]) {
 /// every launch opens on the physical monitor. Best-effort: failure costs placement,
 /// not the session.
 pub(crate) fn focus_output(name: &str) {
+    if tessel::active() {
+        return tessel::focus(name);
+    }
     match swaymsg(&focus_argv(name)) {
         Ok(_) => tracing::info!(output = %name, "focused the streamed headless output"),
         Err(e) => tracing::warn!(
@@ -777,20 +809,31 @@ fn move_workspace_argv(dest: &str) -> [&str; 5] {
 /// blunt and spares sway's own bootstrap `HEADLESS-1` too — a headless box's only screen.
 fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
     let keep = crate::policy::prefs().get().keep_monitors;
+    let listed = list_monitors();
+    let saved = listed.as_ref().ok().cloned().unwrap_or_default();
     crate::monitors::disable_for_exclusive(
         "wlroots",
-        list_monitors(),
+        listed,
         ours,
         &keep,
         disable_head,
         focus_output,
-        |plan| pending.push(journal::push_heads("wlroots", plan)),
+        |plan| {
+            pending.push(if tessel::active() {
+                tessel::save(&saved, plan)
+            } else {
+                journal::push_heads("wlroots", plan)
+            })
+        },
     );
 }
 
 /// The sway `swaymsg` talks to, as its socket path: what a journal entry records as its
 /// `instance`. Empty when none is known, which an undo reads as "not this one".
 fn sway_instance() -> String {
+    if tessel::active() {
+        return tessel::instance();
+    }
     crate::session::sway_socket().unwrap_or_default()
 }
 
@@ -798,6 +841,9 @@ fn sway_instance() -> String {
 /// [`swaymsg`] (unlike `hyprctl`'s exit 0). The poll proves the output went
 /// inactive — the state teardown must undo.
 fn disable_head(name: &str) -> Result<()> {
+    if tessel::active() {
+        return tessel::disable(name);
+    }
     swaymsg(&disable_argv(name)).with_context(|| format!("swaymsg output {name} disable"))?;
     if wait_head_enabled_is(name, false, DISABLE_BUDGET) {
         return Ok(());
@@ -899,6 +945,9 @@ fn head_is_enabled(name: &str) -> Result<Option<bool>> {
 /// Both answer success on a lit head and change nothing. Every head is tried; the journal reads
 /// them back.
 fn restore_heads(heads: &[Head]) -> Result<()> {
+    if tessel::active() {
+        return tessel::restore(heads);
+    }
     let mut refused = Vec::new();
     for Head { name, .. } in heads {
         let back = swaymsg(&enable_argv(name)).and_then(|_| swaymsg(&dpms_argv(name, true)));
@@ -923,12 +972,19 @@ struct OutputGuard {
     seq: u64,
 }
 
+fn unplug(name: &str) -> Result<()> {
+    if tessel::active() {
+        return tessel::remove(name);
+    }
+    swaymsg(&["output", name, "unplug"]).map(|_| ())
+}
+
 impl Drop for OutputGuard {
     fn drop(&mut self) {
         // A session's cast and a joiner's may outlive the pool entry (host stop): unplugging
         // under a live capture spins xdpw ([`crate::portal_cast`]).
         crate::portal_cast::stop_casts(&self.name);
-        match swaymsg(&["output", &self.name, "unplug"]) {
+        match unplug(&self.name) {
             Ok(_) => {
                 journal::done(self.seq);
                 tracing::info!(output = %self.name, "sway headless output unplugged");
@@ -1004,6 +1060,12 @@ fn swaymsg_query(kind: &str) -> Result<serde_json::Value> {
 }
 
 fn output_names() -> Result<Vec<String>> {
+    if tessel::active() {
+        return Ok(tessel::monitors()?
+            .into_iter()
+            .map(|h| h.connector)
+            .collect());
+    }
     let outputs = swaymsg_query("get_outputs")?;
     Ok(outputs
         .as_array()
@@ -1017,6 +1079,9 @@ fn output_names() -> Result<Vec<String>> {
 /// logical (post-scale, post-transform). Inactive outputs have no `current_mode`;
 /// mode fields read as zeros, not a guess.
 pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
+    if tessel::active() {
+        return tessel::monitors();
+    }
     let parsed = swaymsg_query("get_outputs")?;
     let mut out: Vec<_> = parsed
         .as_array()

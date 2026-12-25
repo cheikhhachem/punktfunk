@@ -929,7 +929,7 @@ pub(super) fn screen_roles(
     if !crate::vdisplay::on_the_desk(seat, compositor, physical) {
         return None;
     }
-    let primary = compositor.is_some_and(Compositor::has_primary);
+    let primary = compositor.is_some_and(|c| c.has_primary() || c.mirrors_main());
     let offered = [ScreenRole::Only, ScreenRole::Main, ScreenRole::Second]
         .into_iter()
         .filter(|r| *r != ScreenRole::Main || primary)
